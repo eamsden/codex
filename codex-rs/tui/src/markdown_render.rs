@@ -393,6 +393,7 @@ where
     current_subsequent_indent: Vec<Span<'static>>,
     current_line_style: Style,
     current_line_in_code_block: bool,
+    pending_text: String,
     table_state: Option<TableState>,
 }
 
@@ -427,6 +428,7 @@ where
             current_subsequent_indent: Vec::new(),
             current_line_style: Style::default(),
             current_line_in_code_block: false,
+            pending_text: String::new(),
             table_state: None,
         }
     }
@@ -435,19 +437,36 @@ where
         while let Some((ev, range)) = self.iter.next() {
             self.handle_event(ev, range);
         }
+        self.flush_pending_text();
         self.flush_current_line();
     }
 
     fn handle_event(&mut self, event: Event<'a>, range: Range<usize>) {
         self.prepare_for_event(&event);
         match event {
-            Event::Start(tag) => self.start_tag(tag, range),
-            Event::End(tag) => self.end_tag(tag),
-            Event::Text(text) => self.text(text),
-            Event::Code(code) => self.code(code),
-            Event::SoftBreak => self.soft_break(),
-            Event::HardBreak => self.hard_break(),
+            Event::Text(text) => self.pending_text.push_str(&text),
+            Event::Start(tag) => {
+                self.flush_pending_text();
+                self.start_tag(tag, range);
+            }
+            Event::End(tag) => {
+                self.flush_pending_text();
+                self.end_tag(tag);
+            }
+            Event::Code(code) => {
+                self.flush_pending_text();
+                self.code(code);
+            }
+            Event::SoftBreak => {
+                self.flush_pending_text();
+                self.soft_break();
+            }
+            Event::HardBreak => {
+                self.flush_pending_text();
+                self.hard_break();
+            }
             Event::Rule => {
+                self.flush_pending_text();
                 self.flush_current_line();
                 if !self.text.is_empty() {
                     self.push_blank_line();
@@ -455,10 +474,15 @@ where
                 self.push_line(Line::from("———"));
                 self.needs_newline = true;
             }
-            Event::Html(html) => self.html(html, /*inline*/ false),
-            Event::InlineHtml(html) => self.html(html, /*inline*/ true),
-            Event::FootnoteReference(_) => {}
-            Event::TaskListMarker(_) => {}
+            Event::Html(html) => {
+                self.flush_pending_text();
+                self.html(html, /*inline*/ false);
+            }
+            Event::InlineHtml(html) => {
+                self.flush_pending_text();
+                self.html(html, /*inline*/ true);
+            }
+            Event::FootnoteReference(_) | Event::TaskListMarker(_) => self.flush_pending_text(),
         }
     }
 
@@ -617,13 +641,21 @@ where
         self.needs_newline = true;
     }
 
-    fn text(&mut self, text: CowStr<'a>) {
+    fn flush_pending_text(&mut self) {
+        if self.pending_text.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.pending_text);
+        self.text(&text);
+    }
+
+    fn text(&mut self, text: &str) {
         if self.suppressing_local_link_label() {
             return;
         }
         self.line_ends_with_local_link_target = false;
         if self.in_table_cell() {
-            self.push_text_to_table_cell(&text);
+            self.push_text_to_table_cell(text);
             return;
         }
 
@@ -2684,6 +2716,29 @@ mod tests {
             links
                 .iter()
                 .all(|link| link.destination == "https://example.com/reference")
+        );
+    }
+
+    #[test]
+    fn bare_web_url_with_tilde_keeps_complete_destination() {
+        let destination =
+            "https://www.cs.tufts.edu/~nr/cs257/archive/olin-shivers/dissertation.pdf";
+        let lines = render_markdown_lines_with_width_and_cwd(
+            destination,
+            /*width*/ Some(80),
+            /*cwd*/ None,
+        );
+        let links = lines
+            .iter()
+            .flat_map(|line| line.hyperlinks.iter())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            links,
+            vec![&crate::terminal_hyperlinks::TerminalHyperlink {
+                columns: 0..destination.width(),
+                destination: destination.to_string(),
+            }]
         );
     }
 

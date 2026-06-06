@@ -556,6 +556,19 @@ mod tests {
     }
 
     #[test]
+    fn preserves_tilde_in_bare_web_urls() {
+        let destination =
+            "https://www.cs.tufts.edu/~nr/cs257/archive/olin-shivers/dissertation.pdf";
+        assert_eq!(
+            web_links_in_text(&format!("See {destination}.")),
+            vec![TerminalHyperlink {
+                columns: 4..4 + destination.width(),
+                destination: destination.to_string(),
+            }]
+        );
+    }
+
+    #[test]
     fn decorates_a_contiguous_web_link_with_one_osc8_pair() {
         let destination = "https://example.com/a/very/long/path";
         let line = HyperlinkLine {
